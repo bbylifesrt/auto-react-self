@@ -1,9 +1,10 @@
 (function () {
   const PLUGIN_ID = "dev.bbylifesrt.auto-react-self";
   const seenMessageIds = new Set();
+  const reactedMessageIds = new Set();
   const MAX_SEEN_IDS = 500;
 
-  let activeEmoji = null;
+  let activeEmojis = [];
   let unsubscribeFlux = null;
 
   const getUnbound = () =>
@@ -60,14 +61,14 @@
     return null;
   };
 
-  const markMessageSeen = (messageId) => {
-    if (!messageId) return false;
-    const key = String(messageId);
-    if (seenMessageIds.has(key)) return true;
-    seenMessageIds.add(key);
-    if (seenMessageIds.size > MAX_SEEN_IDS) {
-      const oldest = seenMessageIds.values().next().value;
-      seenMessageIds.delete(oldest);
+  const addBoundedId = (set, id) => {
+    if (!id) return false;
+    const key = String(id);
+    if (set.has(key)) return true;
+    set.add(key);
+    if (set.size > MAX_SEEN_IDS) {
+      const oldest = set.values().next().value;
+      set.delete(oldest);
     }
     return false;
   };
@@ -90,35 +91,45 @@
     }
   };
 
-  const parseEmojiInput = (rawInput) => {
-    if (!rawInput || typeof rawInput !== "string") return null;
+  const parseEmojiList = (rawInput) => {
+    if (!rawInput || typeof rawInput !== "string") return [];
     const cleaned = rawInput.trim();
-    if (!cleaned) return null;
+    if (!cleaned) return [];
 
-    const customMatch = cleaned.match(/^<a?:([a-zA-Z0-9_]+):(\d+)>$/);
-    if (customMatch) {
-      return {
-        name: customMatch[1],
-        id: customMatch[2],
-        animated: cleaned.startsWith("<a:"),
-        label: cleaned
-      };
+    const results = [];
+    const seenKeys = new Set();
+    const tokenRegex = /<a?:[a-zA-Z0-9_]+:\d+>|[^\s]+/g;
+    let match;
+
+    while ((match = tokenRegex.exec(cleaned)) !== null) {
+      const token = match[0];
+      const customMatch = token.match(/^<a?:([a-zA-Z0-9_]+):(\d+)>$/);
+      const item = customMatch
+        ? {
+            key: `custom:${customMatch[2]}`,
+            name: customMatch[1],
+            id: customMatch[2],
+            animated: token.startsWith("<a:"),
+            label: token
+          }
+        : {
+            key: `unicode:${token}`,
+            name: token,
+            id: null,
+            animated: false,
+            label: token
+          };
+
+      if (!seenKeys.has(item.key)) {
+        seenKeys.add(item.key);
+        results.push(item);
+      }
     }
 
-    const token = cleaned.split(/\s+/)[0];
-    return {
-      name: token,
-      id: null,
-      animated: false,
-      label: token
-    };
+    return results;
   };
 
-  const reactToMessage = async (channelId, messageId, emojiObj) => {
-    if (!channelId || !messageId || !emojiObj) return;
-    const reactionModule = getReactionActions();
-    if (!reactionModule || typeof reactionModule.addReaction !== "function") return;
-
+  const addSingleReaction = async (reactionModule, channelId, messageId, emojiObj) => {
     const emojiArg = emojiObj.id
       ? {
           id: emojiObj.id,
@@ -131,10 +142,23 @@
 
     try {
       await reactionModule.addReaction(channelId, messageId, emojiArg);
-    } catch (err1) {
-      try {
-        await reactionModule.addReaction(channelId, messageId, emojiArg, { burst: false });
-      } catch (err2) {}
+      return;
+    } catch (err1) {}
+
+    try {
+      await reactionModule.addReaction(channelId, messageId, emojiArg, { burst: false });
+    } catch (err2) {}
+  };
+
+  const reactInOrder = async (channelId, messageId, emojiList) => {
+    if (!channelId || !messageId || !Array.isArray(emojiList) || emojiList.length === 0) return;
+    if (addBoundedId(reactedMessageIds, messageId)) return;
+
+    const reactionModule = getReactionActions();
+    if (!reactionModule || typeof reactionModule.addReaction !== "function") return;
+
+    for (const emojiObj of emojiList) {
+      await addSingleReaction(reactionModule, channelId, messageId, emojiObj);
     }
   };
 
@@ -155,31 +179,32 @@
     if (!myId || authorId !== myId) return;
 
     if (lower === ".emojistop" || lower.startsWith(".emojistop ")) {
-      if (messageId && markMessageSeen(messageId)) return;
-      activeEmoji = null;
+      if (messageId && addBoundedId(seenMessageIds, messageId)) return;
+      activeEmojis = [];
       sendBotNotice(channelId, "Auto-react stopped.");
       deleteMessageSafe(channelId, messageId);
       return;
     }
 
     if (lower === ".setemoji" || lower.startsWith(".setemoji ")) {
-      if (messageId && markMessageSeen(messageId)) return;
+      if (messageId && addBoundedId(seenMessageIds, messageId)) return;
       const emojiArgText = trimmed.slice(9).trim();
-      const parsed = parseEmojiInput(emojiArgText);
+      const parsedList = parseEmojiList(emojiArgText);
 
-      if (!parsed) {
-        sendBotNotice(channelId, "Usage: `.setemoji <emoji>` — Stop with `.emojistop`.");
+      if (parsedList.length === 0) {
+        sendBotNotice(channelId, "Usage: `.setemoji <emoji1> <emoji2> ...` — Stop with `.emojistop`.");
       } else {
-        activeEmoji = parsed;
-        sendBotNotice(channelId, `Auto-react set to ${parsed.label}.`);
+        activeEmojis = parsedList;
+        const labels = parsedList.map((e) => e.label).join(" ");
+        sendBotNotice(channelId, `Auto-react order set (${parsedList.length}): ${labels}`);
       }
       deleteMessageSafe(channelId, messageId);
       return;
     }
 
-    if (activeEmoji && messageId) {
-      if (markMessageSeen(messageId)) return;
-      reactToMessage(channelId, messageId, activeEmoji);
+    if (activeEmojis.length > 0 && messageId) {
+      if (addBoundedId(seenMessageIds, messageId)) return;
+      reactInOrder(channelId, messageId, activeEmojis);
     }
   };
 
@@ -209,8 +234,9 @@
   };
 
   const stop = () => {
-    activeEmoji = null;
+    activeEmojis = [];
     seenMessageIds.clear();
+    reactedMessageIds.clear();
     detachListener();
   };
 
