@@ -1,0 +1,12 @@
+{
+  "id": "dev.bbylifesrt.auto-react-self",
+  "name": "Auto React Self",
+  "version": "1.0.0",
+  "description": "Automatically reacts to your own messages with a chosen emoji via .setemoji and stops with .emojistop.",
+  "authors": [
+    {
+      "name": "bbylifesrt"
+    }
+  ],
+  "main": "index.js"
+}
